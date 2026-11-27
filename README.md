@@ -1,6 +1,6 @@
 # Ledgerline
 
-[![CI](https://github.com/YOUR_GITHUB_USERNAME/ledgerline/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_GITHUB_USERNAME/ledgerline/actions/workflows/ci.yml)
+[![CI](https://github.com/suhanichaurasiya/ledgerline/actions/workflows/ci.yml/badge.svg)](https://github.com/suhanichaurasiya/ledgerline/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -60,7 +60,7 @@ Authorizations don't post to the ledger. They're holds that reduce **available c
 ## Quickstart
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/ledgerline.git
+git clone https://github.com/suhanichaurasiya/ledgerline.git
 cd ledgerline
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
