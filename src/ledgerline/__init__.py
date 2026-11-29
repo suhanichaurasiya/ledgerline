@@ -13,9 +13,12 @@ from .card import (
 from .ledger import (
     AccountType,
     IdempotencyConflictError,
+    InMemoryStore,
     JournalEntry,
+    JournalStore,
     Ledger,
     LedgerError,
+    PersistenceError,
     UnbalancedEntryError,
     UnknownAccountError,
 )
@@ -28,14 +31,17 @@ __all__ = [
     "CreditCard",
     "Declined",
     "IdempotencyConflictError",
+    "InMemoryStore",
     "InvalidOperation",
     "JournalEntry",
+    "JournalStore",
     "Ledger",
     "LedgerError",
     "NotFound",
+    "PersistenceError",
     "Statement",
     "UnbalancedEntryError",
     "UnknownAccountError",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

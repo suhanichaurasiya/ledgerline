@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from datetime import date
 from decimal import Decimal
 from typing import Annotated
@@ -20,7 +22,10 @@ from .card import (
     NotFound,
     Statement,
 )
-from .ledger import Ledger, LedgerError
+from .ledger import JournalStore, Ledger, LedgerError, PersistenceError
+from .observability import configure_logging, instrument
+
+log = logging.getLogger("ledgerline.api")
 
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
 
@@ -110,14 +115,27 @@ def _stmt_view(s: Statement) -> StatementView:
     return StatementView(**s.__dict__)
 
 
-def create_app() -> FastAPI:
+def store_from_env() -> JournalStore | None:
+    """Use PostgreSQL when DATABASE_URL is set; otherwise stay in memory."""
+    dsn = os.environ.get("DATABASE_URL")
+    if not dsn:
+        return None
+    from .postgres import PostgresStore  # optional dependency
+
+    return PostgresStore(dsn)
+
+
+def create_app(store: JournalStore | None = None) -> FastAPI:
     app = FastAPI(
         title="Ledgerline",
         description="A double-entry credit card ledger engine.",
-        version="0.1.0",
+        version="0.2.0",
     )
-    ledger = Ledger()
+    ledger = Ledger(store)
+    if ledger.trial_balance() != 0:
+        log.error("ledger loaded unbalanced: trial balance %d", ledger.trial_balance())
     cards: dict[str, CreditCard] = {}
+    instrument(app, ledger)
 
     def get_card(card_id: str) -> CreditCard:
         if card_id not in cards:
@@ -132,6 +150,11 @@ def create_app() -> FastAPI:
     async def _not_found(_: Request, exc: NotFound) -> JSONResponse:
         return JSONResponse({"error": "not_found", "detail": str(exc)}, status_code=404)
 
+    @app.exception_handler(PersistenceError)
+    async def _unavailable(_: Request, exc: PersistenceError) -> JSONResponse:
+        log.error("persistence failure: %s", exc)
+        return JSONResponse({"error": "unavailable", "detail": str(exc)}, status_code=503)
+
     @app.exception_handler(InvalidOperation)
     @app.exception_handler(LedgerError)
     @app.exception_handler(CardError)
@@ -140,7 +163,19 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, str]:
+        """Liveness: the process is up."""
         return {"status": "ok"}
+
+    @app.get("/ready")
+    def ready() -> JSONResponse:
+        """Readiness: the store answers and the books balance."""
+        store_ok = ledger.is_store_healthy()
+        balanced = ledger.trial_balance() == 0
+        ok = store_ok and balanced
+        return JSONResponse(
+            {"status": "ready" if ok else "not_ready", "store": store_ok, "balanced": balanced},
+            status_code=200 if ok else 503,
+        )
 
     @app.post("/cards", status_code=201)
     def create_card(body: CreateCard) -> CardView:
@@ -205,4 +240,5 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+configure_logging()
+app = create_app(store_from_env())
