@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
+from typing import Protocol
 
 
 class AccountType(StrEnum):
@@ -46,6 +47,10 @@ class IdempotencyConflictError(LedgerError):
     """Same idempotency key reused with a different payload."""
 
 
+class PersistenceError(LedgerError):
+    """The journal store could not durably record a change."""
+
+
 @dataclass(frozen=True)
 class Posting:
     account: str
@@ -61,19 +66,57 @@ class JournalEntry:
     idempotency_key: str | None = None
 
 
-class Ledger:
-    """An append-only, in-memory double-entry ledger."""
+class JournalStore(Protocol):
+    """Where the ledger durably records accounts and journal entries.
 
-    def __init__(self) -> None:
+    The ledger writes to the store *before* updating its in-memory balances,
+    so memory is never ahead of what has been persisted.
+    """
+
+    def load(self) -> tuple[dict[str, AccountType], list[JournalEntry]]: ...
+    def save_account(self, name: str, type_: AccountType) -> None: ...
+    def append(self, entry: JournalEntry) -> None: ...
+    def ping(self) -> bool: ...
+
+
+class InMemoryStore:
+    """Default store: nothing is persisted. Used by tests and the demo."""
+
+    def load(self) -> tuple[dict[str, AccountType], list[JournalEntry]]:
+        return {}, []
+
+    def save_account(self, name: str, type_: AccountType) -> None:
+        pass
+
+    def append(self, entry: JournalEntry) -> None:
+        pass
+
+    def ping(self) -> bool:
+        return True
+
+
+class Ledger:
+    """An append-only double-entry ledger backed by a pluggable journal store."""
+
+    def __init__(self, store: JournalStore | None = None) -> None:
+        self._store: JournalStore = store if store is not None else InMemoryStore()
         self._accounts: dict[str, AccountType] = {}
         self._balances: dict[str, int] = {}
         self._entries: list[JournalEntry] = []
         self._by_key: dict[str, JournalEntry] = {}
 
+        accounts, entries = self._store.load()
+        for name, type_ in accounts.items():
+            self._accounts[name] = type_
+            self._balances[name] = 0
+        for entry in entries:
+            self._apply(entry)
+
     # ----- accounts -----
     def open_account(self, name: str, type_: AccountType) -> None:
         if name in self._accounts:
             raise DuplicateAccountError(name)
+        self._store.save_account(name, type_)
         self._accounts[name] = type_
         self._balances[name] = 0
 
@@ -113,12 +156,16 @@ class Ledger:
             postings=normalized,
             idempotency_key=idempotency_key,
         )
-        for p in normalized:
+        self._store.append(entry)  # durable first, then memory
+        self._apply(entry)
+        return entry
+
+    def _apply(self, entry: JournalEntry) -> None:
+        for p in entry.postings:
             self._balances[p.account] += p.amount
         self._entries.append(entry)
-        if idempotency_key is not None:
-            self._by_key[idempotency_key] = entry
-        return entry
+        if entry.idempotency_key is not None:
+            self._by_key[entry.idempotency_key] = entry
 
     def _validate(self, postings: tuple[Posting, ...]) -> None:
         if len(postings) < 2:
@@ -152,6 +199,13 @@ class Ledger:
 
     def find(self, idempotency_key: str) -> JournalEntry | None:
         return self._by_key.get(idempotency_key)
+
+    def is_store_healthy(self) -> bool:
+        return self._store.ping()
+
+    @property
+    def entry_count(self) -> int:
+        return len(self._entries)
 
     @property
     def entries(self) -> tuple[JournalEntry, ...]:
