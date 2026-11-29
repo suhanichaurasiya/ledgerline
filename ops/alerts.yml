@@ -1,0 +1,48 @@
+groups:
+  - name: ledgerline
+    rules:
+      # The books must always balance. Any non-zero trial balance is a correctness incident.
+      - alert: LedgerUnbalanced
+        expr: ledgerline_trial_balance_cents != 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "Ledger trial balance is {{ $value }} cents (expected 0)"
+          runbook: "Stop writes, compare in-memory balances with SUM(postings.amount) by account."
+
+      - alert: JournalStoreDown
+        expr: ledgerline_store_up == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Ledgerline cannot reach PostgreSQL; writes return 503"
+
+      - alert: LedgerlineDown
+        expr: up{job="ledgerline"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Prometheus cannot scrape the Ledgerline API"
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum(rate(ledgerline_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(ledgerline_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "More than 5% of requests are failing with 5xx"
+
+      - alert: SlowRequests
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(ledgerline_http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "p95 request latency is above 500 ms"
