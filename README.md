@@ -20,7 +20,9 @@ I built it to learn how card issuers keep money correct: every cent can be trace
   - Minimum payment = `max($25, 1% of balance + interest + fees)`, capped at the balance
   - Late fees capped at the minimum due, in line with the CARD Act limit
 - **Property-based testing.** [Hypothesis](https://hypothesis.readthedocs.io/) runs hundreds of random operation sequences and checks invariants after every step: the trial balance is 0, refunds never exceed captures, available credit never goes negative, and every statement reconciles and chains to the next.
-- **Typed and linted.** `mypy --strict` and `ruff` run in CI on Python 3.11–3.13.
+- **PostgreSQL persistence the database itself protects.** The journal is stored in Postgres, and the schema enforces the ledger rules even if the app has a bug: a deferred constraint trigger rejects any entry whose postings don't sum to zero, triggers make the journal append-only, and idempotency keys are `UNIQUE`. Writes run in `SERIALIZABLE` transactions with retry and backoff.
+- **Built to be operated.** Docker image (multi-stage, non-root, healthcheck), `docker compose` stack, liveness and readiness probes, Prometheus metrics with alert rules, JSON logs with request IDs, and automatic reconnect after a database outage.
+- **Typed and linted.** `mypy --strict` and `ruff` run in CI on Python 3.11–3.13, and CI runs the Postgres tests against a real database plus a Docker smoke test that restarts the API and checks nothing was lost.
 
 ## Architecture
 
@@ -33,6 +35,8 @@ flowchart LR
     Card -->|daily accrual| Interest[Interest accrual<br/>Decimal]
     Interest -->|posted at cycle close| Ledger
     Card --> Stmt[Statements<br/>min payment · due date]
+    Ledger -->|SERIALIZABLE writes| PG[(PostgreSQL<br/>append-only journal)]
+    API -->|/metrics| Prom[Prometheus + alerts]
 ```
 
 ### Chart of accounts
@@ -63,12 +67,24 @@ Authorizations don't post to the ledger. They're holds that reduce **available c
 git clone https://github.com/suhanichaurasiya/ledgerline.git
 cd ledgerline
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,postgres]"
 
-pytest                      # run the test suite
+pytest                      # run the test suite (Postgres tests skip without a database)
+LEDGERLINE_TEST_DATABASE_URL=postgresql://localhost/ledgerline_test pytest   # include them
 python -m ledgerline.demo   # simulate 3 billing cycles
 uvicorn ledgerline.api:app --reload   # API docs at http://localhost:8000/docs
 ```
+
+### Run with Docker and PostgreSQL
+
+```bash
+docker compose up -d --build --wait            # API on :8000, Postgres with a named volume
+./scripts/smoke_test.sh --check-restart        # money flow, then restart the API and verify the books
+docker compose --profile monitoring up -d      # add Prometheus on :9090 with the alert rules
+docker compose down -v                         # stop and delete the data volume
+```
+
+Without `DATABASE_URL` the API runs fully in memory, which is what the tests and demo use. Set `DATABASE_URL=postgresql://...` to persist the journal.
 
 ### Demo output
 
@@ -120,20 +136,52 @@ curl localhost:8000/ledger/trial-balance     # {"total": 0, "balanced": true}
 | `409` | Invalid state transition (e.g. capturing a voided auth) |
 | `422` | Request validation failed |
 
+## Operations
+
+### Health checks
+
+| Endpoint | Meaning | Used by |
+|---|---|---|
+| `GET /health` | Liveness: the process is up | restart policies |
+| `GET /ready` | Readiness: Postgres answers **and** the trial balance is 0 (503 otherwise) | Docker `HEALTHCHECK`, load balancers |
+
+### Metrics (`GET /metrics`)
+
+| Metric | What it tells you |
+|---|---|
+| `ledgerline_http_requests_total{method,route,status}` | Traffic and error rate. Routes are templates (`/cards/{card_id}`), so labels stay bounded. |
+| `ledgerline_http_request_duration_seconds` | Latency histogram for p95/p99 |
+| `ledgerline_trial_balance_cents` | Must always be 0. Anything else is a correctness incident. |
+| `ledgerline_store_up` | 1 if Postgres answers a health check |
+| `ledgerline_journal_entries` | Entries loaded in the ledger |
+
+[`ops/alerts.yml`](ops/alerts.yml) pages on an unbalanced ledger, a down database, or a down API, and opens a ticket for a 5xx rate above 5% or p95 latency above 500 ms.
+
+### Failure behavior
+
+- **Database outage:** writes return `503` with nothing half-applied (the ledger writes to Postgres before touching memory), `/ready` fails, `/health` stays up, and the store reconnects by itself when the database returns.
+- **Concurrent writers:** `SERIALIZABLE` transactions retry serialization conflicts with exponential backoff. The `UNIQUE` idempotency key stops a second process from double-posting the same request.
+- **Restart:** the journal is replayed on startup and the trial balance is checked before the API reports ready.
+
+Every request gets an `X-Request-ID` (echoed if you send one) and a JSON log line with route, status, and duration.
+
 ## Design decisions and simplifications
 
-- **In-memory storage.** The ledger is append-only and the interface is small, so a Postgres-backed implementation could swap in behind the same `Ledger` API (see Roadmap).
+- **What's durable.** The journal, meaning every cent that moved, is stored in Postgres and survives restarts. Card lifecycle state (pending holds, the billing clock, statement history) is still in memory. Persisting it is the next roadmap item.
+- **One writer process.** The API keeps balances in memory and is meant to run as a single replica. Database constraints are the backstop if a second writer ever appears.
 - **Simulated clock.** `advance(days)` runs end-of-day processing, which makes billing behavior that depends on time deterministic and testable.
 - **Interest on grace loss** starts the day after a missed full payment. Real issuers often charge interest back to the transaction date. I left that out on purpose to keep the model readable.
 - **One APR.** Real cards have separate purchase, cash-advance, and promo APRs.
 
 ## Roadmap
 
-- [ ] PostgreSQL persistence with serializable transactions
+- [x] PostgreSQL persistence with serializable transactions
+- [ ] Persist card lifecycle state (holds, billing clock, statements)
 - [ ] Multiple balance segments (purchase / cash advance / 0% promo APR)
 - [ ] Payment allocation rules (CARD Act: excess goes to the highest APR first)
 - [ ] Event log + webhooks for statement and delinquency events
-- [ ] Dockerfile and deployed demo
+- [x] Dockerfile, compose stack, health checks, metrics, and alerts
+- [ ] Deployed demo
 
 ## Project layout
 
@@ -141,13 +189,24 @@ curl localhost:8000/ledger/trial-balance     # {"total": 0, "balanced": true}
 src/ledgerline/
   ledger.py    double-entry ledger, idempotency, trial balance
   card.py      card engine: auths, interest, statements, fees
-  api.py       FastAPI REST layer
-  demo.py      3-cycle CLI simulation
+  api.py            FastAPI REST layer, health and readiness probes
+  postgres.py       PostgreSQL journal store, schema, retries, reconnect
+  observability.py  Prometheus metrics, JSON logs, request IDs
+  demo.py           3-cycle CLI simulation
 tests/
-  test_ledger.py      ledger unit tests
-  test_card.py        card lifecycle and billing math
-  test_properties.py  Hypothesis invariant tests
-  test_api.py         HTTP end-to-end
+  test_ledger.py         ledger unit tests
+  test_card.py           card lifecycle and billing math
+  test_properties.py     Hypothesis invariant tests
+  test_api.py            HTTP end-to-end
+  test_postgres.py       durability and database-enforced invariants
+  test_observability.py  metrics, request IDs, outage handling
+ops/
+  prometheus.yml   scrape config
+  alerts.yml       alert rules
+scripts/
+  smoke_test.sh    end-to-end check against a running stack
+Dockerfile
+docker-compose.yml
 ```
 
 ## License
