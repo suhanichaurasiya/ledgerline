@@ -1,0 +1,22 @@
+name: ledgerline_analytics
+version: "1.0.0"
+profile: ledgerline
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: target
+clean-targets: [target, dbt_packages, logs]
+
+models:
+  ledgerline_analytics:
+    staging:
+      +materialized: view
+      +schema: staging
+    marts:
+      +materialized: table
+      core:
+        +schema: core
+      finance:
+        +schema: finance

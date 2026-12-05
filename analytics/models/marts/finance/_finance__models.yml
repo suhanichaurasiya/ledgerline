@@ -1,0 +1,22 @@
+version: 2
+
+models:
+  - name: card_monthly_activity
+    description: >
+      One row per card per month: purchases, payments, interest, fees, closing
+      balance, and month-over-month change in spend.
+    columns:
+      - name: card_month_id
+        data_tests: [unique, not_null]
+      - name: purchases_mom_change_pct
+        description: Percent change in purchases vs. the previous month (LAG). Null when last month was 0.
+      - name: is_revolving
+        description: True when the card was charged interest this month.
+
+  - name: issuer_monthly_kpis
+    description: One row per month of portfolio KPIs for the issuer's finance team.
+    columns:
+      - name: month_start
+        data_tests: [unique, not_null]
+      - name: revolve_rate_pct
+        description: Share of cards carrying a balance that were charged interest.

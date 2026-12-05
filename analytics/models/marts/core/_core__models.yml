@@ -1,0 +1,76 @@
+version: 2
+
+models:
+  - name: dim_accounts
+    description: One row per ledger account, with its normal-balance direction.
+    columns:
+      - name: account_name
+        data_tests: [unique, not_null]
+      - name: normal_balance_sign
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [1, -1]
+                quote: false
+
+  - name: dim_cards
+    description: One row per card, with lifetime activity and a payer segment.
+    columns:
+      - name: card_id
+        data_tests: [unique, not_null]
+      - name: payer_segment
+        description: transactor (never charged interest), revolver, or late_payer (missed a minimum).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [transactor, revolver, late_payer]
+
+  - name: dim_date
+    description: Date spine covering every day in the journal.
+    columns:
+      - name: date_day
+        data_tests: [unique, not_null]
+
+  - name: fct_journal_postings
+    description: One row per posting, joined to its entry and account.
+    columns:
+      - name: posting_id
+        data_tests: [unique, not_null]
+      - name: entry_id
+        data_tests: [not_null]
+      - name: account_name
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_accounts')
+                field: account_name
+
+  - name: fct_card_transactions
+    description: >
+      One row per journal entry that changes what a cardholder owes, with a
+      running balance and the gap since the card's previous event of the same type.
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "(event_type in ('purchase', 'interest', 'late_fee')) = (amount_cents > 0)"
+    columns:
+      - name: entry_id
+        data_tests: [unique, not_null]
+      - name: card_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_cards')
+                field: card_id
+      - name: running_balance_cents
+        description: Balance owed right after this event (window SUM over the card's history).
+      - name: days_since_prev_same_event
+        description: Days since this card's previous event of the same type (LAG). Null for the first one.
+
+  - name: fct_card_daily_balances
+    description: One row per card per day, with the end-of-day balance carried forward.
+    columns:
+      - name: card_day_id
+        data_tests: [unique, not_null]

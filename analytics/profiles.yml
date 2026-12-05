@@ -1,0 +1,14 @@
+# Connection settings for the Ledgerline Postgres database.
+# Defaults match docker-compose.yml; override with environment variables.
+ledgerline:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_HOST', 'localhost') }}"
+      port: "{{ env_var('DBT_PORT', '5432') | as_number }}"
+      user: "{{ env_var('DBT_USER', 'ledgerline') }}"
+      password: "{{ env_var('DBT_PASSWORD', 'ledgerline') }}"
+      dbname: "{{ env_var('DBT_DBNAME', 'ledgerline') }}"
+      schema: analytics
+      threads: 4

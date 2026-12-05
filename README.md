@@ -22,6 +22,7 @@ I built it to learn how card issuers keep money correct: every cent can be trace
 - **Property-based testing.** [Hypothesis](https://hypothesis.readthedocs.io/) runs hundreds of random operation sequences and checks invariants after every step: the trial balance is 0, refunds never exceed captures, available credit never goes negative, and every statement reconciles and chains to the next.
 - **PostgreSQL persistence the database itself protects.** The journal is stored in Postgres, and the schema enforces the ledger rules even if the app has a bug: a deferred constraint trigger rejects any entry whose postings don't sum to zero, triggers make the journal append-only, and idempotency keys are `UNIQUE`. Writes run in `SERIALIZABLE` transactions with retry and backoff.
 - **Built to be operated.** Docker image (multi-stage, non-root, healthcheck), `docker compose` stack, liveness and readiness probes, Prometheus metrics with alert rules, JSON logs with request IDs, and automatic reconnect after a database outage.
+- **Analytics layer in dbt.** [`analytics/`](analytics/) models the raw journal into a star schema (card facts, daily balances, monthly issuer KPIs) and runs 52 data tests. The tests include re-checking the double-entry rules and reconciling every card's balance to the cent on each build. See the [analytics README](analytics/README.md).
 - **Typed and linted.** `mypy --strict` and `ruff` run in CI on Python 3.11–3.13, and CI runs the Postgres tests against a real database plus a Docker smoke test that restarts the API and checks nothing was lost.
 
 ## Architecture
@@ -181,6 +182,7 @@ Every request gets an `X-Request-ID` (echoed if you send one) and a JSON log lin
 - [ ] Payment allocation rules (CARD Act: excess goes to the highest APR first)
 - [ ] Event log + webhooks for statement and delinquency events
 - [x] Dockerfile, compose stack, health checks, metrics, and alerts
+- [x] dbt analytics layer with dimensional models and data quality tests
 - [ ] Deployed demo
 
 ## Project layout
@@ -205,6 +207,11 @@ ops/
   alerts.yml       alert rules
 scripts/
   smoke_test.sh    end-to-end check against a running stack
+analytics/         dbt project: staging -> core star schema -> finance marts
+  scripts/generate_journal.py  simulates a card portfolio into Postgres
+  models/          staging, core (dims + facts), finance (monthly KPIs)
+  tests/           accounting-rule and reconciliation tests
+  analyses/        example window-function queries
 Dockerfile
 docker-compose.yml
 ```

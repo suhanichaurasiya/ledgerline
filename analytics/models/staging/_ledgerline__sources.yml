@@ -1,0 +1,29 @@
+version: 2
+
+sources:
+  - name: ledgerline
+    description: Raw journal tables written by the Ledgerline API (see src/ledgerline/postgres.py).
+    schema: public
+    tables:
+      - name: accounts
+        description: Chart of accounts. One row per ledger account.
+        columns:
+          - name: name
+            data_tests: [unique, not_null]
+      - name: journal_entries
+        description: Append-only journal. One row per balanced entry.
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: seq
+            data_tests: [unique, not_null]
+      - name: postings
+        description: Debit/credit lines. Each entry's postings sum to zero.
+        columns:
+          - name: entry_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('ledgerline', 'journal_entries')
+                    field: id

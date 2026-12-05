@@ -1,0 +1,60 @@
+version: 2
+
+models:
+  - name: stg_ledgerline__accounts
+    description: Ledger accounts, with the card ID parsed out of card receivable accounts.
+    columns:
+      - name: account_name
+        data_tests: [unique, not_null]
+      - name: account_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [asset, liability, equity, income, expense]
+      - name: account_kind
+        description: card_receivable for per-card accounts, system for issuer accounts.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [card_receivable, system]
+      - name: card_id
+        description: Card identifier, null for system accounts.
+
+  - name: stg_ledgerline__journal_entries
+    description: Journal entries, classified into event types from their descriptions.
+    columns:
+      - name: entry_id
+        data_tests: [unique, not_null]
+      - name: entry_seq
+        description: Insertion order. Breaks ties between entries on the same day.
+        data_tests: [unique, not_null]
+      - name: event_type
+        description: >
+          purchase, refund, payment, interest, or late_fee. "other" means the
+          engine posted a description these models don't know about yet.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [purchase, refund, payment, interest, late_fee]
+      - name: merchant
+        description: Merchant name for purchases and refunds, null otherwise.
+
+  - name: stg_ledgerline__postings
+    description: One row per debit or credit line. Positive = debit, negative = credit.
+    columns:
+      - name: posting_id
+        data_tests: [unique, not_null]
+      - name: account_name
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_ledgerline__accounts')
+                field: account_name
+      - name: amount_cents
+        data_tests:
+          - not_null
+          - expression_is_true:
+              arguments:
+                expression: "amount_cents <> 0"

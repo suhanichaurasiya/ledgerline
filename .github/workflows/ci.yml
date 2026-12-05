@@ -45,6 +45,44 @@ jobs:
       - name: Demo
         run: python -m ledgerline.demo
 
+  analytics:
+    name: dbt models
+    runs-on: ubuntu-latest
+    needs: test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ledgerline
+          POSTGRES_PASSWORD: ledgerline
+          POSTGRES_DB: ledgerline
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ledgerline"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ledgerline:ledgerline@localhost:5432/ledgerline
+    defaults:
+      run:
+        working-directory: analytics
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Ledgerline and dbt
+        run: pip install -e "..[postgres]" "dbt-core~=1.12.0" "dbt-postgres~=1.10.0"
+      - name: Simulate 60 cards for 6 months through the ledger engine
+        run: python scripts/generate_journal.py --reset
+      - name: Build models and run data tests
+        run: dbt build
+      - name: Generate docs
+        run: dbt docs generate
+
   docker:
     runs-on: ubuntu-latest
     needs: test
